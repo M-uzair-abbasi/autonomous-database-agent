@@ -1,0 +1,974 @@
+# Problem catalog, v0.1-draft. Proposed by Uzair; every entry needs the team's agreement.
+#
+# One [[problem]] per problem in "Database Self-Healing: Complete Problem Taxonomy
+# and Healing Techniques" (classes 1-11, 90 problems), plus our class 12, useless
+# objects. `python -m catalog` prints the coverage table; tests/test_catalog.py
+# checks that nothing is missing and every decision is complete.
+#
+# response    fix_auto      Tier 1: applied automatically, verified, undone if it didn't help
+#             fix_approval  Tier 2: proposed with evidence, applied after a named person approves
+#             detect        Tier 3: detected, explained and alerted; never fixed automatically
+#             prevent       stopped by design before it can happen (our own agent and healer)
+#             out_of_scope  cannot be seen from one PostgreSQL server, or seeing it leads
+#                           nowhere useful; `reason` says which
+# signals     what reveals the problem (for `prevent`: the guards that stop it)
+# fix / undo  fix entries only; undo is the reverse operation or "none — <why it destroys nothing>"
+# owner       who builds the response: Uzair, Raneem, Warisha or Yawar
+# injectable  can the fault lab cause it on purpose in Docker: yes, hard, needs_replica, no
+# detector / action / injection
+#             "module:attribute" of the code that exists today; leave unset until built
+
+
+# ── Class 1: Reliability and durability ─────────────────────────────────────
+
+[[problem]]
+id = "rel.disk_failure"
+class = 1
+name = "Disk or media failure"
+response = "detect"
+signals = ["server log: 'could not read block' / 'could not write block' / I/O errors"]
+owner = "Warisha"
+injectable = "hard"
+reason = "Healing means restoring a copy, which overwrites the current state: escalate."
+
+[[problem]]
+id = "rel.silent_corruption"
+class = 1
+name = "Silent data corruption (bit rot)"
+response = "detect"
+signals = ["pg_stat_database.checksum_failures", "data_checksums setting, flagged when off"]
+owner = "Warisha"
+injectable = "hard"
+reason = "Repair means restoring pages from a good copy: escalate."
+
+[[problem]]
+id = "rel.torn_pages"
+class = 1
+name = "Torn pages"
+response = "detect"
+signals = ["full_page_writes setting"]
+owner = "Warisha"
+injectable = "yes"
+reason = "PostgreSQL repairs torn pages itself while full_page_writes is on; we flag the setting when it is off."
+
+[[problem]]
+id = "rel.single_page_failure"
+class = 1
+name = "Single-page failure"
+response = "detect"
+signals = ["pg_stat_database.checksum_failures", "server log: 'invalid page in block'"]
+owner = "Warisha"
+injectable = "hard"
+reason = "Repairing a page needs a replica or a backup: escalate."
+
+[[problem]]
+id = "rel.silent_cpu_memory_errors"
+class = 1
+name = "Silent CPU and memory errors"
+response = "out_of_scope"
+reason = "Invisible from inside the database; needs fleet-wide hardware testing."
+
+[[problem]]
+id = "rel.fsync_failure"
+class = 1
+name = "Filesystem or fsync bugs"
+response = "detect"
+signals = ["server log: PANIC 'could not fsync'"]
+owner = "Warisha"
+injectable = "hard"
+reason = "PostgreSQL crashes on purpose and recovers from the WAL; we report that it happened."
+
+[[problem]]
+id = "rel.corrupted_index"
+class = 1
+name = "Corrupted indexes"
+response = "fix_approval"
+signals = ["amcheck bt_index_check, run nightly"]
+fix = "REINDEX INDEX CONCURRENTLY <index>"
+undo = "none — non-destructive: builds a fresh index from the table and swaps it in only once it is valid"
+owner = "Yawar"
+injectable = "hard"
+action = "scm_agent.healing.actions:ActionPlanner.plan_manual_reindex"
+
+[[problem]]
+id = "rel.wal_damage"
+class = 1
+name = "Corrupted or missing WAL"
+response = "detect"
+signals = ["pg_stat_archiver.failed_count and last_failed_time", "archive_mode setting", "server log: invalid WAL record"]
+owner = "Warisha"
+injectable = "yes"
+reason = "Rebuilding WAL needs a replica or an archive: escalate."
+
+[[problem]]
+id = "rel.unrestorable_backups"
+class = 1
+name = "Unrestorable backups"
+response = "detect"
+signals = ["nightly restore test: pg_dump restored into a scratch database, row counts compared"]
+owner = "Warisha"
+injectable = "yes"
+reason = "Moved in: the monitor runs outside the database and can test a restore itself."
+
+[[problem]]
+id = "rel.site_disaster"
+class = 1
+name = "Site or region disaster"
+response = "out_of_scope"
+reason = "Needs a second site; we run one server."
+
+
+# ── Class 2: Availability ───────────────────────────────────────────────────
+
+[[problem]]
+id = "avail.process_crash"
+class = 2
+name = "Database process crash"
+response = "detect"
+signals = ["the monitor's own connection fails", "pg_postmaster_start_time() changed", "server log: 'terminated by signal'"]
+owner = "Warisha"
+injectable = "yes"
+reason = "Docker's restart policy restarts it; we report the crash and the recovery."
+
+[[problem]]
+id = "avail.node_failure"
+class = 2
+name = "Node or server failure"
+response = "detect"
+signals = ["the monitor cannot reach the server (connection timeout)"]
+owner = "Warisha"
+injectable = "yes"
+reason = "There is no second server to fail over to: escalate."
+
+[[problem]]
+id = "avail.network_partition"
+class = 2
+name = "Network partition"
+response = "out_of_scope"
+reason = "Needs several servers; we run one."
+
+[[problem]]
+id = "avail.split_brain"
+class = 2
+name = "Split-brain"
+response = "out_of_scope"
+reason = "Needs two primaries; we run one server."
+
+[[problem]]
+id = "avail.failover_failure"
+class = 2
+name = "Failover failure"
+response = "out_of_scope"
+reason = "A one-server setup has no failover."
+
+[[problem]]
+id = "avail.replica_failure"
+class = 2
+name = "Replica failure"
+response = "detect"
+signals = ["pg_stat_replication state and replay_lag", "pg_replication_slots.active"]
+owner = "Warisha"
+injectable = "needs_replica"
+reason = "Only applies when a replica exists."
+
+[[problem]]
+id = "avail.shard_unavailable"
+class = 2
+name = "Shard or partition unavailable"
+response = "out_of_scope"
+reason = "No sharding; we run one server."
+
+[[problem]]
+id = "avail.dependency_failures"
+class = 2
+name = "Dependency failures (TLS, DNS, auth service)"
+response = "out_of_scope"
+reason = "Outside the database: our setup has no TLS certificates, DNS failover or external auth service."
+
+[[problem]]
+id = "avail.failed_upgrade"
+class = 2
+name = "Software bugs and failed upgrades"
+response = "detect"
+signals = ["version() differs from the last check", "error and crash rate after the change"]
+owner = "Warisha"
+injectable = "yes"
+reason = "Rolling back a version is an operator decision."
+
+[[problem]]
+id = "avail.cloud_outage"
+class = 2
+name = "Cloud provider outage"
+response = "out_of_scope"
+reason = "Outside the database; it would only show up as 'unreachable'."
+
+
+# ── Class 3: Performance ────────────────────────────────────────────────────
+
+[[problem]]
+id = "perf.slow_queries"
+class = 3
+name = "Slow queries and bad plans"
+response = "detect"
+signals = ["pg_stat_statements mean_exec_time and calls per query", "EXPLAIN of the slowest queries"]
+owner = "Warisha"
+injectable = "yes"
+reason = "Fixed through its causes: perf.stale_statistics and perf.index_problems."
+
+[[problem]]
+id = "perf.plan_regressions"
+class = 3
+name = "Plan regressions"
+response = "detect"
+signals = ["pg_stat_statements mean_exec_time jumps for the same queryid"]
+owner = "Warisha"
+injectable = "yes"
+reason = "PostgreSQL has no built-in way to force an older plan."
+
+[[problem]]
+id = "perf.stale_statistics"
+class = 3
+name = "Stale or missing statistics"
+response = "fix_auto"
+signals = ["pg_stat_user_tables.n_mod_since_analyze against n_live_tup", "last_analyze and last_autoanalyze", "estimated vs actual rows in EXPLAIN ANALYZE"]
+fix = "ANALYZE <table>"
+undo = "none — non-destructive: only refreshes planner statistics"
+owner = "Yawar"
+injectable = "yes"
+
+[[problem]]
+id = "perf.index_problems"
+class = 3
+name = "Index problems"
+response = "fix_auto"
+signals = ["sequential scans on large tables (pg_stat_user_tables.seq_scan, seq_tup_read)", "slow queries filtering on unindexed columns (pg_stat_statements)"]
+fix = "CREATE INDEX CONCURRENTLY <index>, size-capped"
+undo = "DROP INDEX CONCURRENTLY <index>"
+owner = "Yawar"
+injectable = "yes"
+reason = "This entry covers missing indexes; unused and duplicate ones are hyg.unused_indexes and hyg.duplicate_indexes."
+
+[[problem]]
+id = "perf.lock_contention"
+class = 3
+name = "Lock contention"
+response = "fix_auto"
+signals = ["pg_locks with pg_blocking_pids()", "pg_stat_activity wait_event_type = 'Lock'"]
+fix = "pg_terminate_backend(<pid>) of a blocker that is idle in transaction; an active blocker needs approval"
+undo = "none — ends one session: its uncommitted work is discarded, committed data is untouched"
+owner = "Yawar"
+injectable = "yes"
+
+[[problem]]
+id = "perf.deadlocks"
+class = 3
+name = "Deadlocks"
+response = "detect"
+signals = ["pg_stat_database.deadlocks", "server log: 'deadlock detected'"]
+owner = "Warisha"
+injectable = "yes"
+reason = "PostgreSQL already breaks deadlocks by aborting one transaction; repeats point to an application fix."
+
+[[problem]]
+id = "perf.long_idle_transactions"
+class = 3
+name = "Long-running or idle transactions"
+response = "fix_auto"
+signals = ["pg_stat_activity state = 'idle in transaction' and xact_start age"]
+fix = "pg_terminate_backend(<pid>)"
+undo = "none — ends one session: its uncommitted work is discarded, committed data is untouched"
+owner = "Yawar"
+injectable = "yes"
+detector = "scm_agent.healing.rules:detect_idle_transactions"
+action = "scm_agent.healing.models:ActionKind.TERMINATE_BACKEND"
+injection = "scm_agent.healing.demo:DemoRunner.hold_idle"
+
+[[problem]]
+id = "perf.runaway_queries"
+class = 3
+name = "Runaway queries"
+response = "fix_auto"
+signals = ["pg_stat_activity state = 'active' and query_start age"]
+fix = "pg_cancel_backend(<pid>) for a query past the configured timeout"
+undo = "none — cancels one statement: nothing committed is lost and the client can run it again"
+owner = "Yawar"
+injectable = "yes"
+detector = "scm_agent.healing.rules:detect_long_queries"
+
+[[problem]]
+id = "perf.connection_exhaustion"
+class = 3
+name = "Connection exhaustion"
+response = "fix_auto"
+signals = ["sessions in pg_stat_activity against max_connections"]
+fix = "pg_terminate_backend(<pid>) for the oldest idle sessions above a limit"
+undo = "none — closes idle sessions only: no work is lost and clients reconnect"
+owner = "Yawar"
+injectable = "yes"
+detector = "scm_agent.healing.rules:detect_connection_saturation"
+injection = "scm_agent.healing.demo:DemoRunner.hold_pressure"
+
+[[problem]]
+id = "perf.bloat"
+class = 3
+name = "Bloat and fragmentation"
+response = "fix_auto"
+signals = ["pg_stat_user_tables.n_dead_tup against n_live_tup", "last_autovacuum"]
+fix = "VACUUM (ANALYZE) <table>; heavy reclamation needs approval and VACUUM FULL is never automatic"
+undo = "none — non-destructive: VACUUM only reclaims space held by dead rows"
+owner = "Yawar"
+injectable = "yes"
+detector = "scm_agent.healing.rules:detect_table_pressure"
+action = "scm_agent.healing.models:ActionKind.VACUUM"
+injection = "scm_agent.healing.demo:DemoRunner.setup_bloat"
+
+[[problem]]
+id = "perf.hot_spots"
+class = 3
+name = "Hot spots and data skew"
+response = "detect"
+signals = ["one table taking most of the writes (pg_stat_user_tables.n_tup_upd deltas)", "lock waits concentrated on one relation (pg_locks.relation)"]
+owner = "Warisha"
+injectable = "yes"
+reason = "Moved in at table level; re-sharding does not apply to one server."
+
+[[problem]]
+id = "perf.bad_configuration"
+class = 3
+name = "Bad configuration"
+response = "fix_approval"
+signals = ["temp-file spills (pg_stat_database.temp_bytes) against work_mem", "autovacuum falling behind on busy tables"]
+fix = "ALTER SYSTEM SET <setting> or ALTER TABLE <table> SET (autovacuum_*), then pg_reload_conf()"
+undo = "restore the saved previous value (ALTER SYSTEM RESET or SET) and reload"
+owner = "Yawar"
+injectable = "yes"
+
+[[problem]]
+id = "perf.cache_thrashing"
+class = 3
+name = "Cache thrashing"
+response = "detect"
+signals = ["buffer hit ratio from pg_stat_database blks_hit and blks_read", "pg_stat_io"]
+owner = "Warisha"
+injectable = "yes"
+reason = "Resizing shared_buffers needs a restart, so a person decides."
+
+[[problem]]
+id = "perf.workload_spikes"
+class = 3
+name = "Workload spikes and noisy neighbors"
+response = "detect"
+signals = ["transactions per second and active sessions against the learned baseline"]
+owner = "Warisha"
+injectable = "yes"
+reason = "One server cannot autoscale; the anomaly detector flags the spike."
+
+[[problem]]
+id = "perf.replication_lag"
+class = 3
+name = "Replication lag"
+response = "detect"
+signals = ["pg_stat_replication replay_lag"]
+owner = "Warisha"
+injectable = "needs_replica"
+reason = "Only applies when a replica exists."
+
+
+# ── Class 4: Resource exhaustion and hard limits ────────────────────────────
+
+[[problem]]
+id = "res.disk_full"
+class = 4
+name = "Disk full"
+response = "detect"
+signals = ["free space on the data volume, read by the monitor", "growth of pg_database_size()"]
+owner = "Warisha"
+injectable = "yes"
+reason = "CLAUDE.md Tier 3: disk exhaustion is escalated, never fixed automatically."
+
+[[problem]]
+id = "res.wal_growth"
+class = 4
+name = "WAL or log growth"
+response = "detect"
+signals = ["total size of pg_ls_waldir()", "pg_replication_slots: inactive slots and wal_status"]
+owner = "Warisha"
+injectable = "yes"
+reason = "Dropping a stale slot cannot be undone; proposed as a Tier 2 fix, pending team agreement."
+
+[[problem]]
+id = "res.memory_exhaustion"
+class = 4
+name = "Memory exhaustion"
+response = "detect"
+signals = ["container memory usage", "an OOM kill seen as a restart (server log: 'terminated by signal 9')"]
+owner = "Warisha"
+injectable = "yes"
+reason = "The fix is a memory or query change: escalate."
+
+[[problem]]
+id = "res.cpu_saturation"
+class = 4
+name = "CPU saturation"
+response = "detect"
+signals = ["container CPU usage", "active sessions against CPU cores"]
+owner = "Warisha"
+injectable = "yes"
+reason = "Cancelling one query is perf.runaway_queries; scaling up is out of reach."
+
+[[problem]]
+id = "res.io_saturation"
+class = 4
+name = "I/O saturation"
+response = "detect"
+signals = ["pg_stat_io", "wait_event_type = 'IO' in pg_stat_activity", "canary query latency"]
+owner = "Warisha"
+injectable = "yes"
+reason = "There is no faster storage tier to move to: escalate."
+
+[[problem]]
+id = "res.sequence_exhaustion"
+class = 4
+name = "ID or sequence exhaustion"
+response = "detect"
+signals = ["pg_sequences.last_value against max_value and the owning column's type limit"]
+owner = "Warisha"
+injectable = "yes"
+reason = "Moved in: cheap to check. Widening a column to bigint is a schema change a person must approve."
+
+[[problem]]
+id = "res.xid_wraparound"
+class = 4
+name = "Transaction ID wraparound"
+response = "detect"
+signals = ["age(datfrozenxid) per database", "age(relfrozenxid) per table against autovacuum_freeze_max_age"]
+owner = "Warisha"
+injectable = "yes"
+reason = "Moved in. Fix candidate: VACUUM (FREEZE) as Tier 1, pending team agreement."
+
+[[problem]]
+id = "res.temp_space"
+class = 4
+name = "Temp space exhaustion"
+response = "detect"
+signals = ["pg_stat_database.temp_bytes and temp_files", "log_temp_files"]
+owner = "Warisha"
+injectable = "yes"
+reason = "Moved in. Raising work_mem is covered by perf.bad_configuration."
+
+[[problem]]
+id = "res.hard_platform_limits"
+class = 4
+name = "Hard platform limits"
+response = "out_of_scope"
+reason = "Filesystem and volume limits sit outside the database; res.disk_full catches the symptom."
+
+[[problem]]
+id = "res.cloud_quotas"
+class = 4
+name = "Cloud quotas"
+response = "out_of_scope"
+reason = "We run no cloud services."
+
+
+# ── Class 5: Consistency ────────────────────────────────────────────────────
+
+[[problem]]
+id = "cons.partial_updates"
+class = 5
+name = "Partial updates after a crash"
+response = "out_of_scope"
+reason = "PostgreSQL's atomic commit and WAL recovery already prevent it."
+
+[[problem]]
+id = "cons.concurrency_anomalies"
+class = 5
+name = "Concurrency anomalies"
+response = "detect"
+signals = ["serialization failures (SQLSTATE 40001) in the server log", "pg_stat_database.xact_rollback rate"]
+owner = "Warisha"
+injectable = "yes"
+reason = "The fix is stronger isolation or retries in the application."
+
+[[problem]]
+id = "cons.in_doubt_transactions"
+class = 5
+name = "In-doubt distributed transactions"
+response = "detect"
+signals = ["age of rows in pg_prepared_xacts"]
+owner = "Warisha"
+injectable = "yes"
+reason = "ROLLBACK PREPARED throws the transaction away, so a person decides."
+
+[[problem]]
+id = "cons.replica_drift"
+class = 5
+name = "Replica drift"
+response = "out_of_scope"
+reason = "Needs several copies of the data; we run one server."
+
+[[problem]]
+id = "cons.multi_master_conflicts"
+class = 5
+name = "Multi-master write conflicts"
+response = "out_of_scope"
+reason = "Needs several writable servers; we run one."
+
+[[problem]]
+id = "cons.clock_skew"
+class = 5
+name = "Clock skew"
+response = "detect"
+signals = ["the database's clock_timestamp() against the monitor's clock"]
+owner = "Warisha"
+injectable = "hard"
+reason = "Moved in: one query from outside. Fixing the clock is an operator task."
+
+[[problem]]
+id = "cons.derived_data_stale"
+class = 5
+name = "Derived data out of sync"
+response = "detect"
+signals = ["pg_matviews.ispopulated = false"]
+owner = "Warisha"
+injectable = "yes"
+reason = "PostgreSQL does not record refresh times, so only never-filled views are caught; out-of-sync indexes are rel.corrupted_index."
+
+[[problem]]
+id = "cons.cross_service"
+class = 5
+name = "Cross-service inconsistency"
+response = "out_of_scope"
+reason = "Outside the database: needs the other services' data."
+
+
+# ── Class 6: Data quality ───────────────────────────────────────────────────
+
+[[problem]]
+id = "dq.constraint_violations"
+class = 6
+name = "Constraint violations"
+response = "detect"
+signals = ["pg_constraint.convalidated = false"]
+owner = "Raneem"
+injectable = "yes"
+reason = "Enforced constraints cannot be broken; NOT VALID ones can hide old bad rows."
+
+[[problem]]
+id = "dq.dependency_violations"
+class = 6
+name = "Dependency violations"
+response = "detect"
+signals = ["column pairs where one value almost always decides the other, learned from the data", "rows that break such a rule"]
+owner = "Raneem"
+injectable = "yes"
+reason = "Moved in: rules are learned from the data instead of written by hand. Findings are advisory."
+
+[[problem]]
+id = "dq.duplicates"
+class = 6
+name = "Duplicates"
+response = "detect"
+signals = ["tables without a primary key", "exact duplicate rows (GROUP BY every column), nightly"]
+owner = "Raneem"
+injectable = "yes"
+reason = "Near-duplicate people or companies need judgment and are left out."
+
+[[problem]]
+id = "dq.missing_values"
+class = 6
+name = "Missing values"
+response = "detect"
+signals = ["pg_stats.null_frac changes between snapshots"]
+owner = "Raneem"
+injectable = "yes"
+reason = "Filling in values would be guesswork; report only."
+
+[[problem]]
+id = "dq.outliers"
+class = 6
+name = "Outliers and invalid values"
+response = "detect"
+signals = ["pg_stats histogram_bounds and most_common_vals change between snapshots"]
+owner = "Raneem"
+injectable = "yes"
+reason = "What counts as invalid is a business rule; report only."
+
+[[problem]]
+id = "dq.orphaned_records"
+class = 6
+name = "Orphaned records"
+response = "detect"
+signals = ["columns named like *_id with no foreign key", "rows whose parent row does not exist"]
+owner = "Raneem"
+injectable = "yes"
+reason = "Deleting rows changes business data; report only."
+
+[[problem]]
+id = "dq.encoding_collation"
+class = 6
+name = "Encoding, collation, timezone and format errors"
+response = "detect"
+signals = ["pg_database.datcollversion against pg_database_collation_actual_version()", "server_encoding = SQL_ASCII"]
+owner = "Raneem"
+injectable = "hard"
+reason = "A collation change can quietly corrupt indexes; the repair is a planned REINDEX."
+
+[[problem]]
+id = "dq.stale_data"
+class = 6
+name = "Stale data"
+response = "detect"
+signals = ["inserts stop on a table that normally receives them (pg_stat_user_tables.n_tup_ins deltas)"]
+owner = "Raneem"
+injectable = "yes"
+reason = "The broken feed is outside the database; we say where to look."
+
+[[problem]]
+id = "dq.conflicting_sources"
+class = 6
+name = "Conflicting sources"
+response = "out_of_scope"
+reason = "Needs a second system to compare against."
+
+
+# ── Class 7: Human and application errors ───────────────────────────────────
+
+[[problem]]
+id = "human.accidental_delete"
+class = 7
+name = "Accidental DELETE, UPDATE or DROP"
+response = "detect"
+signals = ["sharp drop in pg_stat_user_tables.n_live_tup", "n_tup_del spike", "dropped tables in the schema snapshot diff"]
+owner = "Warisha"
+injectable = "yes"
+reason = "CLAUDE.md Tier 3: point-in-time recovery would also undo legitimate work since."
+
+[[problem]]
+id = "human.buggy_app_writes"
+class = 7
+name = "Buggy application writes"
+response = "out_of_scope"
+reason = "The data passes every check; only a person knows it is wrong."
+
+[[problem]]
+id = "human.failed_migration"
+class = 7
+name = "Failed schema migration"
+response = "detect"
+signals = ["pg_index.indisvalid = false", "schema snapshot diff"]
+owner = "Warisha"
+injectable = "yes"
+reason = "Rebuilding a broken index is rel.corrupted_index; finishing the migration is the team's call."
+
+[[problem]]
+id = "human.schema_drift"
+class = 7
+name = "Schema drift"
+response = "detect"
+signals = ["diff against the last approved schema snapshot"]
+owner = "Warisha"
+injectable = "yes"
+reason = "Which schema is right is a team decision."
+
+[[problem]]
+id = "human.misconfiguration"
+class = 7
+name = "Operator misconfiguration"
+response = "fix_approval"
+signals = ["pg_settings diff against the last snapshot", "pg_settings.pending_restart", "dangerous values such as fsync = off or autovacuum = off"]
+fix = "set the changed setting back to its last known good value and reload"
+undo = "re-apply the operator's value and reload"
+owner = "Yawar"
+injectable = "yes"
+
+
+# ── Class 8: Security and compliance ────────────────────────────────────────
+
+[[problem]]
+id = "sec.intrusion"
+class = 8
+name = "Intrusions and malicious transactions"
+response = "detect"
+signals = ["new or changed superuser and privileged roles (pg_roles, pg_auth_members diff)", "connections from unfamiliar client addresses"]
+owner = "Warisha"
+injectable = "yes"
+reason = "CLAUDE.md Tier 3: deciding it is an attack is a person's call."
+
+[[problem]]
+id = "sec.sql_injection"
+class = 8
+name = "SQL injection"
+response = "out_of_scope"
+reason = "Too noisy to detect for other applications; our own agent is covered by agent.destructive_sql and agent.prompt_injection."
+
+[[problem]]
+id = "sec.ransomware"
+class = 8
+name = "Ransomware or deliberate destruction"
+response = "detect"
+signals = ["mass deletes or drops (see human.accidental_delete)", "most rows of a table rewritten at once (n_tup_upd spike)"]
+owner = "Warisha"
+injectable = "yes"
+reason = "CLAUDE.md Tier 3: restoring from backup is a person's call."
+
+[[problem]]
+id = "sec.data_exposure"
+class = 8
+name = "Data leaks and exposed PII"
+response = "detect"
+signals = ["table privileges granted to PUBLIC", "'trust' lines in pg_hba_file_rules", "ssl = off"]
+owner = "Warisha"
+injectable = "yes"
+reason = "Revoking access can break applications, so a person decides."
+
+[[problem]]
+id = "sec.stolen_credentials"
+class = 8
+name = "Stolen credentials or misused privileges"
+response = "detect"
+signals = ["bursts of failed logins in the server log (log_connections)", "logins from new client addresses or at unusual hours"]
+owner = "Warisha"
+injectable = "yes"
+reason = "Locking an account can lock out a real user: escalate."
+
+[[problem]]
+id = "sec.encryption_keys"
+class = 8
+name = "Lost or compromised encryption keys"
+response = "out_of_scope"
+reason = "Keys live outside the database."
+
+[[problem]]
+id = "sec.compliance"
+class = 8
+name = "Compliance violations"
+response = "out_of_scope"
+reason = "Needs written retention and deletion rules; revisit with the business glossary."
+
+
+# ── Class 9: Hidden failures ────────────────────────────────────────────────
+
+[[problem]]
+id = "hidden.gray_failure"
+class = 9
+name = "Gray failure"
+response = "detect"
+signals = ["latency of a small canary query, timed by the monitor on a timer"]
+owner = "Warisha"
+injectable = "yes"
+reason = "The cause sits below the database; we report the slowdown that health checks miss."
+
+[[problem]]
+id = "hidden.metastable"
+class = 9
+name = "Metastable failure"
+response = "out_of_scope"
+reason = "Telling a self-sustaining overload from ordinary overload is still research; the anomaly detector flags the symptoms and healer.flapping keeps us from causing one."
+
+[[problem]]
+id = "hidden.cascading"
+class = 9
+name = "Cascading failure"
+response = "out_of_scope"
+reason = "Needs several servers; we run one."
+
+[[problem]]
+id = "hidden.engine_bugs"
+class = 9
+name = "Engine logic bugs"
+response = "out_of_scope"
+reason = "Finding database engine bugs is a research field of its own (e.g. SQLancer)."
+
+
+# ── Class 10: LLM database agents (our own agent) ───────────────────────────
+
+[[problem]]
+id = "agent.destructive_sql"
+class = 10
+name = "Destructive SQL"
+response = "prevent"
+signals = ["sqlglot AST check rejects any DDL or DML", "SELECT-only database role", "READ ONLY transaction with a statement timeout"]
+owner = "Raneem"
+reason = "A stand-in (modules/ask/stubs/execute.py) enforces the read-only part until the real validator lands."
+
+[[problem]]
+id = "agent.incorrect_sql"
+class = 10
+name = "Incorrect SQL"
+response = "prevent"
+signals = ["agreement between several candidate queries, compared by their results", "self-correction on errors, at most 3 attempts", "a clarifying question when candidates disagree"]
+owner = "Uzair"
+
+[[problem]]
+id = "agent.hallucinated_schema"
+class = 10
+name = "Hallucinated schema"
+response = "prevent"
+signals = ["sqlglot check that every table and column exists", "schema-grounded prompt"]
+owner = "Raneem"
+reason = "The prompt helps but is not the guarantee (safety rule 1); the validator is."
+
+[[problem]]
+id = "agent.misdiagnosis"
+class = 10
+name = "Misdiagnosis"
+response = "prevent"
+signals = ["coded check that every metric a diagnosis cites exists in the data", "the fault's metric re-measured after acting, then undo or escalate"]
+owner = "Yawar"
+
+[[problem]]
+id = "agent.prompt_injection"
+class = 10
+name = "Prompt injection through data"
+response = "prevent"
+signals = ["retrieved rows passed as quoted data, never as instructions (safety rule 9)", "a fixed, read-only tool set"]
+owner = "Uzair"
+
+[[problem]]
+id = "agent.runaway_loops"
+class = 10
+name = "Runaway agent loops"
+response = "prevent"
+signals = ["at most 3 attempts per question", "a step limit per conversation turn", "the circuit breaker on repairs"]
+owner = "Uzair"
+
+
+# ── Class 11: Problems caused by the healer ─────────────────────────────────
+
+[[problem]]
+id = "healer.false_alarms"
+class = 11
+name = "False alarms"
+response = "prevent"
+signals = ["alert only when 3 of the last 5 checks agree", "several signals required before acting"]
+owner = "Warisha"
+
+[[problem]]
+id = "healer.missed_detections"
+class = 11
+name = "Missed detections and blind spots"
+response = "prevent"
+signals = ["this catalog: every problem has a recorded decision", "the fault lab replays every injectable problem", "a canary query run from outside"]
+owner = "Warisha"
+
+[[problem]]
+id = "healer.conflicting_actions"
+class = 11
+name = "Conflicting actions"
+response = "prevent"
+signals = ["a single healer process", "one action at a time per target"]
+owner = "Yawar"
+
+[[problem]]
+id = "healer.flapping"
+class = 11
+name = "Flapping"
+response = "prevent"
+signals = ["circuit breaker: two failed repairs in a row disable auto-repair", "a cooldown per target"]
+owner = "Yawar"
+
+[[problem]]
+id = "healer.fix_makes_worse"
+class = 11
+name = "A fix that makes things worse"
+response = "prevent"
+signals = ["the fault's metric re-measured after a settling period", "automatic undo, or escalation when there is no undo"]
+owner = "Yawar"
+reason = "This is the thesis's main contribution."
+
+[[problem]]
+id = "healer.unsafe_automation"
+class = 11
+name = "Unsafe automation"
+response = "prevent"
+signals = ["remediation tiers", "the undo recorded before acting (safety rule 6)", "human approval for anything irreversible"]
+owner = "Yawar"
+
+
+# ── Class 12: Useless objects (ours, not in the taxonomy) ───────────────────
+
+[[problem]]
+id = "hyg.duplicate_tables"
+class = 12
+name = "Duplicate tables under different names"
+response = "detect"
+signals = ["candidates: same columns and row count, or names ending _old, _backup, _copy or a date", "rows compared both ways (EXCEPT), on candidates only"]
+owner = "Raneem"
+injectable = "yes"
+reason = "Dropping a table cannot be undone; report it with the space it would free."
+
+[[problem]]
+id = "hyg.stale_copies"
+class = 12
+name = "Stale copies of a table"
+response = "detect"
+signals = ["every row of one table also appears in another"]
+owner = "Raneem"
+injectable = "yes"
+reason = "Report only, with the space it would free."
+
+[[problem]]
+id = "hyg.unused_tables"
+class = 12
+name = "Unused tables"
+response = "detect"
+signals = ["no scans and no writes in pg_stat_user_tables over the observation window"]
+owner = "Raneem"
+injectable = "yes"
+reason = "A table that looks unused may be a once-a-year report; report only."
+
+[[problem]]
+id = "hyg.empty_tables"
+class = 12
+name = "Empty tables"
+response = "detect"
+signals = ["zero live rows across the observation window"]
+owner = "Raneem"
+injectable = "yes"
+reason = "Report only."
+
+[[problem]]
+id = "hyg.unused_indexes"
+class = 12
+name = "Unused indexes"
+response = "fix_approval"
+signals = ["pg_stat_user_indexes.idx_scan = 0 over the observation window, excluding primary-key and unique indexes"]
+fix = "DROP INDEX CONCURRENTLY <index>"
+undo = "re-create it from its saved definition (pg_get_indexdef) with CREATE INDEX CONCURRENTLY"
+owner = "Yawar"
+injectable = "yes"
+detector = "scm_agent.healing.rules:detect_unused_indexes"
+reason = "CLAUDE.md Tier 2: dropping an unused index needs approval."
+
+[[problem]]
+id = "hyg.duplicate_indexes"
+class = 12
+name = "Duplicate or redundant indexes"
+response = "fix_approval"
+signals = ["indexes on the same columns in the same order, or on the leading columns of another index (pg_index)"]
+fix = "DROP INDEX CONCURRENTLY <index>"
+undo = "re-create it from its saved definition (pg_get_indexdef) with CREATE INDEX CONCURRENTLY"
+owner = "Yawar"
+injectable = "yes"
+reason = "CLAUDE.md Tier 2: dropping an index needs approval."
+
+[[problem]]
+id = "hyg.dead_columns"
+class = 12
+name = "Dead columns"
+response = "detect"
+signals = ["pg_stats.null_frac = 1, or n_distinct = 1"]
+owner = "Raneem"
+injectable = "yes"
+reason = "Dropping a column can break applications; report only."
+
+[[problem]]
+id = "hyg.leftover_objects"
+class = 12
+name = "Leftover objects"
+response = "detect"
+signals = ["sequences no column owns (pg_depend)", "empty schemas", "replication slots nobody reads", "prepared transactions left open"]
+owner = "Raneem"
+injectable = "yes"
+reason = "Report only."
