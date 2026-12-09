@@ -1,34 +1,37 @@
-# SCM-OVS dependencies.
+# Python dependencies for the Autonomous AI Database Agent.
 #
-# NOTHING HERE IS INSTALLED YET on the development machine. `pip install` is
-# blocked by PEP 668 (Ubuntu 24.04 externally-managed environment) and
-# `python3.12-venv` is missing, so `python3 -m venv` produces a venv without pip.
+# Set up a fresh checkout (Python 3.11+):
 #
-# To set up once you have a terminal that can prompt for a password:
+#     uv venv .venv && uv pip install --python .venv/bin/python -r requirements.txt
 #
-#     sudo apt install -y python3.12-venv
-#     python3 -m venv .venv
-#     ./.venv/bin/pip install -r requirements.txt
+# or, without uv (Ubuntu needs `sudo apt install python3-venv` first):
 #
-# Everything built so far runs on the standard library alone and is tested
-# against SQLite, precisely so that this blocker does not stop development.
+#     python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+#
+# Then: `docker compose up -d` and `.venv/bin/python -m pytest tests -q`.
+# Lower bounds are the versions this project is tested with.
 
-# --- Database drivers ---
-# PostgreSQL. The [binary] extra ships prebuilt wheels, avoiding a compiler.
-psycopg[binary]>=3.2
+# --- Shared contracts, catalog and validation ---
+pydantic>=2.14
+sqlglot>=30.23
 
-# Uncomment when the MySQL / SQL Server introspection paths are actually tested.
-# PyMySQL>=1.1
-# pyodbc>=5.1
+# --- PostgreSQL ---
+# The [binary] extra ships prebuilt wheels, so no compiler is needed.
+psycopg[binary]>=3.2.13
+pgvector>=0.5.1
 
-# --- Model serving client ---
-# Used only by the openai_compatible provider, which talks to a local vLLM
-# server. Imported lazily so the rest of the system runs without it.
+# --- Agent and model serving ---
+# LangGraph and LangChain drive the orchestrator; Ollama serves the local model.
+# openai is the client for any OpenAI-compatible server (Ollama exposes one),
+# imported lazily so the rest of the system runs without it.
+langgraph>=1.2
+langchain-core>=1.6
+langchain-ollama>=1.1
 openai>=1.40
 
 # --- API layer ---
 fastapi>=0.115
-uvicorn[standard]>=0.30
+uvicorn>=0.30
 
-# --- Development / evaluation ---
+# --- Development and evaluation ---
 pytest>=8.0
